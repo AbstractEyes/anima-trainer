@@ -44,7 +44,10 @@ _CLONE_REMEDY = (
     "https://github.com/tdrussell/diffusion-pipe external/diffusion-pipe"
 )
 # Model types that only the AbstractEyes fork ships (upstream diffusion-pipe lacks them).
-_FORK_ONLY_MODELS = {"sana": "models/sana.py"}
+_FORK_ONLY_MODELS = {
+    "sana": "models/sana.py",
+    "unified_flow_dit": "models/unified_flow_dit.py",
+}
 _FORK_REMEDY = (
     "git clone --recurse-submodules https://github.com/AbstractEyes/diffusion-pipe <dir>\n"
     "  then point ANIMA_DIFFUSION_PIPE at <dir> (or clone it as external/diffusion-pipe)"
@@ -97,6 +100,8 @@ class LaunchPlan:
         if self.master_port is not None:
             cmd += [f"--master_port={self.master_port}"]
         cmd += [str(self.train_py), "--deepspeed", "--config", str(self.config_toml)]
+        if self.master_port is not None:
+            cmd += ["--master_port", str(self.master_port)]
         if self.cache_only:
             cmd += ["--cache_only"]
         if self.regenerate_cache:
@@ -120,6 +125,8 @@ class LaunchPlan:
         # minutes — making a slow warm-up look hung. Force line/unbuffered so they stream
         # immediately (also lets cache_monitor tail the log during the no-shards-yet phase).
         e.setdefault("PYTHONUNBUFFERED", "1")
+        if self.master_port is not None:
+            e.setdefault("MASTER_PORT", str(self.master_port))
         # Auto-apply the diffusion-pipe compat shim (datasets Dataset.map mkdir fix) in the
         # subprocess: prepend our shim dir so Python imports its sitecustomize.py at startup,
         # BEFORE diffusion-pipe forks its caching child. Without it, --cache_only crashes with
@@ -129,9 +136,13 @@ class LaunchPlan:
         prev_pp = e.get("PYTHONPATH") or os.environ.get("PYTHONPATH", "")
         e["PYTHONPATH"] = shim_dir() + (os.pathsep + prev_pp if prev_pp else "")
         if self.gpu_ids is not None:
-            # deepspeed --include scopes the launch, but some child paths read
-            # CUDA_VISIBLE_DEVICES; set both so they agree.
-            e.setdefault("CUDA_VISIBLE_DEVICES", ",".join(str(i) for i in self.gpu_ids))
+            # DeepSpeed --include localhost:i,j expects physical indices relative to visible
+            # devices. Setting CUDA_VISIBLE_DEVICES=2 alongside --include localhost:2 causes
+            # DeepSpeed to see only 1 visible GPU (index 0) and fail on ordinal 2! Only mirror
+            # CUDA_VISIBLE_DEVICES when gpu_ids is contiguous from 0 (e.g. [0], [0, 1]); for
+            # non-zero pins like [2] or [1, 3], let DeepSpeed --include bind the exact cards.
+            if self.gpu_ids == tuple(range(len(self.gpu_ids))):
+                e.setdefault("CUDA_VISIBLE_DEVICES", ",".join(str(i) for i in self.gpu_ids))
         return e
 
     def pretty(self) -> str:
@@ -194,6 +205,7 @@ def build_plan(
     trust_cache: bool = False,
     resume_from_checkpoint: bool | str = False,
     expandable_segments: bool = True,
+    safe_multigpu_env: bool = False,
     extra_env: dict[str, str] | None = None,
     extra_args: list[str] | None = None,
     master_port: int | None = None,
@@ -260,6 +272,12 @@ def build_plan(
         env.pop("PYTORCH_CUDA_ALLOC_CONF", None)
     else:
         env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+    if safe_multigpu_env or world > 1:
+        env.setdefault("OMP_NUM_THREADS", "8")
+        env.setdefault("MKL_NUM_THREADS", "8")
+    if safe_multigpu_env:
+        env.setdefault("NCCL_P2P_DISABLE", "1")
+        env.setdefault("NCCL_IB_DISABLE", "1")
 
     return LaunchPlan(
         train_py=train_py, config_toml=cfg_path,
@@ -278,7 +296,8 @@ def build_plan(
 # =============================================================================
 def launch(plan: LaunchPlan, *, dry_run: bool = False, check: bool = True,
            monitor: "Callable[[object], None] | None" = None,
-           log_path: str | Path | None = None) -> Any:
+           log_path: str | Path | None = None,
+           append_log: bool = True) -> Any:
     """Execute the plan. dry_run prints the command on any OS and returns the plan.
     On Windows a real launch raises WindowsTrainingRefused (smoke-test box). On Linux
     it execs deepspeed from the diffusion-pipe dir.
@@ -303,7 +322,8 @@ def launch(plan: LaunchPlan, *, dry_run: bool = False, check: bool = True,
     else:
         if log_path:
             Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-        logf = open(log_path, "w", encoding="utf-8") if log_path else None
+        mode = "a" if append_log else "w"
+        logf = open(log_path, mode, encoding="utf-8") if log_path else None
         try:
             proc = subprocess.Popen(
                 plan.argv(), env=env, cwd=cwd,
@@ -320,13 +340,14 @@ def launch(plan: LaunchPlan, *, dry_run: bool = False, check: bool = True,
     return rc
 
 
-def spawn(plan: LaunchPlan, log_path: str | Path) -> subprocess.Popen:
+def spawn(plan: LaunchPlan, log_path: str | Path, *, append_log: bool = True) -> subprocess.Popen:
     """Start the plan in the background (stdout + stderr -> log_path) and return the
     process for the caller to poll. Several plans can train at once on one machine
     when each has its own master_port."""
     _refuse_on_windows(plan)
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
-    with open(log_path, "w", encoding="utf-8") as logf:     # the child keeps its own handle
+    mode = "a" if append_log else "w"
+    with open(log_path, mode, encoding="utf-8") as logf:     # the child keeps its own handle
         return subprocess.Popen(plan.argv(), env={**os.environ, **plan.env_prefix()},
                                 cwd=str(plan.train_py.parent),
                                 stdout=logf, stderr=subprocess.STDOUT)

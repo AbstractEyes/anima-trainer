@@ -46,28 +46,40 @@ class ConfigError(ValueError):
 # =============================================================================
 # LORA-SIDE ELEMENTS  (tables of anima_lora.toml)
 # =============================================================================
-MODEL_TYPES = ("anima", "sana")
+MODEL_TYPES = ("anima", "sana", "unified_flow_dit")
+SCENE_BATCH_MODES = ("legacy", "mixed", "homogeneous", "stratified")
 
 
 @dataclass
 class ModelConfig:
     """[model] — Anima: the DiT + VAE + Qwen text encoder files, and the frozen LLM adapter.
     Sana (type='sana'): one diffusers-format folder (diffusers_path) holding the transformer,
-    the DC-AE autoencoder and the Gemma-2 text encoder; see download_sana.py."""
+    the DC-AE autoencoder and the Gemma-2 text encoder; see download_sana.py.
+    UnifiedFlowDiT / lucia-diffusion (type='unified_flow_dit'): FLUX.2 32ch VAE + Lucia/Qwen
+    text encoder + UnifiedFlowDiT checkpoint with optional snappable mask experts."""
     type: str = "anima"
     transformer_path: str = ""
     vae_path: str = ""
     llm_path: str = ""
     diffusers_path: str = ""         # Sana only: e.g. a local Sana_600M_512px_diffusers folder.
-    dtype: str = "bfloat16"          # bf16 everywhere; never fp8 on this lineage.
+    dtype: str = "bfloat16"          # bf16 everywhere for Anima/Sana; float32 + autocast_dtype='bfloat16' for lucia-diffusion.
     # The LLM adapter carries an outsized share of the model's knowledge and
     # degrades easily. 0 = FROZEN (the non-negotiable default). Phase-2 opt-in
     # only, ceiling 5e-6, A/B'd against a frozen baseline. validate() enforces this.
-    # Anima only: Sana has no LLM adapter.
+    # Anima only: Sana and unified_flow_dit have no LLM adapter.
     llm_adapter_lr: float = 0.0
     # Training timestep shift (diffusion-pipe reads `shift` from [model]); None -> omitted.
     # Sana: 3.0 = the checkpoints' own sampling shift (scheduler_config.json flow_shift).
     shift: float | None = None
+    # ---- UnifiedFlowDiT (lucia-diffusion) optional fields (omitted for Anima/Sana) ----
+    pretrained_path: str = ""        # HF repo or local dir containing model.safetensors + config.json
+    text_encoder_path: str = ""      # e.g. Qwen/Qwen3.5-2B or local path
+    text_encoder_lora: str | None = None   # optional Lucia LoRA adapter on text encoder
+    autocast_dtype: str | None = None      # decoupled compute autocast dtype (e.g. 'bfloat16' with fp32 weights)
+    x0_weight: float | None = None         # exact algebraic x0 loss fold weight (e.g. 0.25)
+    grad_weight: float | None = None       # 2D spatial-gradient sharpness loss weight (e.g. 0.15)
+    trunk_lr: float | None = None          # 0.0 freezes trunk for mask-expert / bridge-only training
+    mask_experts: list[dict[str, Any]] | None = None  # [[model.mask_experts]] specs
 
 
 @dataclass
@@ -77,6 +89,9 @@ class AdapterConfig:
     rank: int = 32                   # single-concept default; 64 for multi-concept.
     dtype: str = "bfloat16"
     init_from_existing: str | None = None   # continue a LoRA; omitted when None.
+    alpha: float | None = None              # optional LoRA alpha (defaults to rank in diffusion-pipe)
+    target_modules: list[str] | None = None
+    exclude_modules: list[str] | None = None
 
 
 @dataclass
@@ -87,6 +102,7 @@ class OptimizerConfig:
     betas: tuple[float, float] = (0.9, 0.99)
     weight_decay: float = 0.01
     eps: float = 1e-8
+    muon_lr: float | None = None     # used when type='muon_adam_readout'
 
 
 @dataclass
@@ -155,6 +171,11 @@ class RunConfig:
     # bf16 ULP at the weight's magnitude rounds to nothing (a LoRA's A matrix at Anima's 2e-5 learning rate).
     # Emitted only when True, so existing configs are unchanged.
     bf16_master_weights: bool = False
+    # Optional scheduler/parity/EMA knobs (omitted when None so existing TOML files stay identical).
+    max_steps: int | None = None
+    seed: int | None = None
+    lr_scheduler: str | None = None
+    phema_gammas: list[float] | None = None
 
 
 # =============================================================================
@@ -162,14 +183,24 @@ class RunConfig:
 # =============================================================================
 @dataclass
 class DirectoryConfig:
-    """One [[directory]] block — a concept folder of images + .txt sidecars."""
-    path: str
+    """One [[directory]] block — either a folder of images + .txt sidecars or a Parquet source."""
+    path: str = ""
     caption_extension: str = ".txt"
     num_repeats: int = 1
     # Carried for balancing/reporting; NOT serialized into the toml.
     name: str | None = None
     image_count: int | None = None
     caption_count: int | None = None
+    # Optional Parquet source fields (emitted only when type == 'parquet')
+    type: str | None = None
+    parquet_files: str | None = None
+    hf_dataset: str | None = None
+    hf_config: str | None = None
+    image_column: str | None = None
+    caption_column: str | None = None
+    caption_format: str | None = None
+    cache_root: str | None = None
+    bucket_manifest: str | None = None
 
 
 @dataclass
@@ -192,6 +223,11 @@ class DatasetConfig:
     balance_alpha: float = 0.5
     cap_mult: float = 1.25
     max_repeats: int = 8
+    # Scene Bucketing & Parquet cache knobs (omitted when None/False for back-compat)
+    scene_batch_mode: str | None = None      # legacy | mixed | homogeneous | stratified
+    reshuffle_each_epoch: bool = False
+    bucket_manifest: str | None = None
+    cache_backend: str | None = None         # parquet | arrow
 
 
 # =============================================================================
@@ -253,7 +289,9 @@ def load_train_config(lora_toml: str | Path,
         if isinstance(samples.prompts, str):
             samples.prompts = [samples.prompts]
     run_keys = {k: v for k, v in lora.items()
-                if k not in ("model", "adapter", "optimizer", "dataset", "samples")}
+                if k not in ("model", "adapter", "optimizer", "dataset", "samples", "phema")}
+    if "phema" in lora and isinstance(lora["phema"], dict) and "gammas" in lora["phema"]:
+        run_keys["phema_gammas"] = [float(g) for g in lora["phema"]["gammas"]]
     run = RunConfig(**_take(run_keys, RunConfig))
 
     ds_path = dataset_toml or lora.get("dataset")
@@ -290,6 +328,11 @@ _DATASET_CAPTION_NOTE = {
               "# leading ordered block."],
     "sana": ["# Sana reads natural-language captions (Gemma-2): shuffle_caption would scramble",
              "# sentences; leave it off. Resolutions: the checkpoint's native size (512 or 1024)."],
+    "unified_flow_dit": [
+        "# UnifiedFlowDiT (lucia-diffusion) reads natural-language + Lucia scene captions.",
+        "# Leave shuffle_caption=false. Scene Bucketing (scene_batch_mode + bucket_manifest)",
+        "# keeps batch composition aligned without invalidating the cached FLUX.2 latents.",
+    ],
 }
 
 
@@ -312,19 +355,41 @@ def render_dataset_toml(cfg: DatasetConfig, *, model_type: str = "anima") -> str
     ]
     if cfg.keep_tokens is not None:
         lines.append(f"keep_tokens = {cfg.keep_tokens}")
+    if cfg.scene_batch_mode is not None:
+        lines.append(f"scene_batch_mode = {_toml_scalar(cfg.scene_batch_mode)}")
+    if cfg.reshuffle_each_epoch:
+        lines.append("reshuffle_each_epoch = true")
+    if cfg.bucket_manifest is not None:
+        lines.append(f"bucket_manifest = {_toml_scalar(cfg.bucket_manifest)}")
+    if cfg.cache_backend is not None:
+        lines.append(f"cache_backend = {_toml_scalar(cfg.cache_backend)}")
     lines.append("")
     for c in cfg.directories:
-        head = f"[[directory]]"
+        head = "[[directory]]"
         if c.image_count is not None:
             head += (f"   # {c.name or Path(c.path).name}: {c.image_count} imgs "
                      f"x{c.num_repeats} = {c.image_count * c.num_repeats} effective")
-        lines += [
-            head,
-            f"path = {_toml_scalar(c.path)}",
-            f"caption_extension = {_toml_scalar(c.caption_extension)}",
-            f"num_repeats = {c.num_repeats}",
-            "",
-        ]
+        if c.type == "parquet":
+            lines.append(head)
+            lines.append("type = 'parquet'")
+            if c.path:
+                lines.append(f"path = {_toml_scalar(c.path)}")
+            for opt_k in ("parquet_files", "hf_dataset", "hf_config", "image_column",
+                          "caption_column", "caption_format", "cache_root", "bucket_manifest"):
+                val = getattr(c, opt_k)
+                if val is not None:
+                    lines.append(f"{opt_k} = {_toml_scalar(val)}")
+            lines += [f"num_repeats = {c.num_repeats}", ""]
+        else:
+            lines += [
+                head,
+                f"path = {_toml_scalar(c.path)}",
+                f"caption_extension = {_toml_scalar(c.caption_extension)}",
+                f"num_repeats = {c.num_repeats}",
+                "",
+            ]
+            if c.bucket_manifest is not None:
+                lines.insert(-1, f"bucket_manifest = {_toml_scalar(c.bucket_manifest)}")
     return "\n".join(lines)
 
 
@@ -375,11 +440,33 @@ _SANA_MODEL_NOTE = """\
 # prefix and 300-token selection), so a trained LoRA sees what inference feeds it.
 # shift = the checkpoints' own sampling shift (scheduler_config.json flow_shift = 3.0)."""
 
+_UFD_LORA_HEADER = """\
+# =============================================================================
+# lucia_diffusion.toml — diffusion-pipe training config for UnifiedFlowDiT (lucia-diffusion)
+# Trainer: AbstractEyes diffusion-pipe fork (models/unified_flow_dit.py).
+# FLUX.2 32ch VAE (raw fp32 latents) + Lucia/Qwen text encoder + fp32 weights / bf16 autocast.
+# Generated by geolip_anima_trainer.config — edit via the Python API or by hand.
+# Run:
+#   PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True \\
+#     deepspeed --num_gpus=N train.py --deepspeed --config <this file>
+# ============================================================================="""
+
+_UFD_MODEL_NOTE = """\
+# UnifiedFlowDiT (lucia-diffusion): keeps trainable master weights in float32 while running
+# forward/backward under autocast_dtype='bfloat16' (no ds_config['bf16'] scheduler drift).
+# x0_weight folds x0 supervision algebraically into rectified-flow MSE; grad_weight sharpens 2D edges."""
+
 
 def render_lora_toml(cfg: TrainConfig) -> str:
     """Render a TrainConfig to anima_lora.toml text, canonical comments baked in."""
     r = cfg.run
-    lines = [_SANA_LORA_HEADER if cfg.model.type == "sana" else _LORA_HEADER, ""]
+    if cfg.model.type == "sana":
+        header = _SANA_LORA_HEADER
+    elif cfg.model.type == "unified_flow_dit":
+        header = _UFD_LORA_HEADER
+    else:
+        header = _LORA_HEADER
+    lines = [header, ""]
     lines.append(f"output_dir = {_toml_scalar(r.output_dir)}")
     lines.append(f"dataset    = {_toml_scalar(cfg.dataset_toml_path)}")
     lines.append("")
@@ -397,6 +484,12 @@ def render_lora_toml(cfg: TrainConfig) -> str:
         lines.append(f"map_num_proc = {r.map_num_proc}")
     if r.bf16_master_weights:         # fp32 masters over the bf16 trainable weights (fork: utils/master_adam.py)
         lines.append("bf16_master_weights = true")
+    if r.max_steps is not None:
+        lines.append(f"max_steps = {r.max_steps}")
+    if r.seed is not None:
+        lines.append(f"seed = {r.seed}")
+    if r.lr_scheduler is not None:
+        lines.append(f"lr_scheduler = {_toml_scalar(r.lr_scheduler)}")
 
     m = cfg.model
     if m.type == "sana":
@@ -405,6 +498,27 @@ def render_lora_toml(cfg: TrainConfig) -> str:
                   _SANA_MODEL_NOTE,
                   f"diffusers_path = {_toml_scalar(m.diffusers_path)}",
                   f"dtype = {_toml_scalar(m.dtype)}"]
+    elif m.type == "unified_flow_dit":
+        lines += ["", "[model]",
+                  f"type = {_toml_scalar(m.type)}",
+                  _UFD_MODEL_NOTE]
+        if m.pretrained_path:
+            lines.append(f"pretrained_path = {_toml_scalar(m.pretrained_path)}")
+        if m.vae_path:
+            lines.append(f"vae_path = {_toml_scalar(m.vae_path)}")
+        if m.text_encoder_path:
+            lines.append(f"text_encoder_path = {_toml_scalar(m.text_encoder_path)}")
+        if m.text_encoder_lora:
+            lines.append(f"text_encoder_lora = {_toml_scalar(m.text_encoder_lora)}")
+        lines.append(f"dtype = {_toml_scalar(m.dtype)}")
+        if m.autocast_dtype is not None:
+            lines.append(f"autocast_dtype = {_toml_scalar(m.autocast_dtype)}")
+        if m.x0_weight is not None:
+            lines.append(f"x0_weight = {_toml_scalar(float(m.x0_weight))}")
+        if m.grad_weight is not None:
+            lines.append(f"grad_weight = {_toml_scalar(float(m.grad_weight))}")
+        if m.trunk_lr is not None:
+            lines.append(f"trunk_lr = {_toml_scalar(float(m.trunk_lr))}")
     else:
         lines += ["", "[model]",
                   f"type = {_toml_scalar(m.type)}",
@@ -416,6 +530,12 @@ def render_lora_toml(cfg: TrainConfig) -> str:
                   f"llm_adapter_lr = {_toml_scalar(m.llm_adapter_lr)}"]
     if m.shift is not None:
         lines.append(f"shift = {_toml_scalar(float(m.shift))}")
+    if m.type == "unified_flow_dit" and m.mask_experts:
+        for spec in m.mask_experts:
+            lines.append("")
+            lines.append("[[model.mask_experts]]")
+            for ek, ev in spec.items():
+                lines.append(f"{ek} = {_toml_scalar(ev)}")
 
     if cfg.adapter is not None:
         a = cfg.adapter
@@ -423,6 +543,12 @@ def render_lora_toml(cfg: TrainConfig) -> str:
                   f"type = {_toml_scalar(a.type)}",
                   f"rank = {a.rank}",
                   f"dtype = {_toml_scalar(a.dtype)}"]
+        if a.alpha is not None:
+            lines.append(f"alpha = {_toml_scalar(float(a.alpha))}")
+        if a.target_modules is not None:
+            lines.append(f"target_modules = {_toml_scalar(list(a.target_modules))}")
+        if a.exclude_modules is not None:
+            lines.append(f"exclude_modules = {_toml_scalar(list(a.exclude_modules))}")
         if a.init_from_existing:
             lines.append(f"init_from_existing = {_toml_scalar(a.init_from_existing)}")
     else:
@@ -434,7 +560,14 @@ def render_lora_toml(cfg: TrainConfig) -> str:
               f"lr = {_toml_scalar(o.lr)}",
               f"betas = {_toml_scalar(list(o.betas))}",
               f"weight_decay = {o.weight_decay}",
-              f"eps = {_toml_scalar(o.eps)}", ""]
+              f"eps = {_toml_scalar(o.eps)}"]
+    if o.muon_lr is not None:
+        lines.append(f"muon_lr = {_toml_scalar(float(o.muon_lr))}")
+    lines.append("")
+
+    if r.phema_gammas:
+        lines += ["[phema]",
+                  f"gammas = {_toml_scalar([float(g) for g in r.phema_gammas])}", ""]
 
     s = cfg.samples
     if s is not None and s.prompts:
@@ -545,10 +678,47 @@ def preset_optimizer(model: ModelConfig) -> OptimizerConfig:
     """The preset optimizer per model. Anima: adamw_optimi at the author's low 2e-5. Sana: plain
     Adam (weight decay 0) at 1e-4, the learning rate of the diffusers Sana LoRA example
     (examples/dreambooth/README_sana.md); 'adam' is wired in the AbstractEyes fork, which Sana
-    needs anyway."""
+    needs anyway. UnifiedFlowDiT (lucia-diffusion): dual Muon+Adam readout optimizer."""
     if model.type == "sana":
         return OptimizerConfig(type="adam", lr=1e-4, weight_decay=0.0)
+    if model.type == "unified_flow_dit":
+        return OptimizerConfig(type="muon_adam_readout", lr=2e-4, muon_lr=6e-4, weight_decay=0.0)
     return OptimizerConfig(lr=2e-5)
+
+
+def unified_flow_dit_model(
+    pretrained_path: str,
+    *,
+    vae_path: str = "black-forest-labs/FLUX.2-dev",
+    text_encoder_path: str = "Qwen/Qwen3.5-2B",
+    text_encoder_lora: str | None = None,
+    dtype: str = "float32",
+    autocast_dtype: str = "bfloat16",
+    shift: float = 2.5,
+    x0_weight: float = 0.25,
+    grad_weight: float = 0.15,
+    trunk_lr: float | None = None,
+    mask_experts: list[dict[str, Any]] | None = None,
+) -> ModelConfig:
+    """Construct the [model] block for UnifiedFlowDiT (codename: lucia-diffusion).
+
+    Uses fp32 trainable master weights with decoupled bf16 compute autocast (no DeepSpeed
+    bf16 optimizer scheduler drift) and FLUX.2 32-channel raw fp32 VAE latents.
+    """
+    return ModelConfig(
+        type="unified_flow_dit",
+        pretrained_path=str(pretrained_path),
+        vae_path=str(vae_path),
+        text_encoder_path=str(text_encoder_path),
+        text_encoder_lora=text_encoder_lora,
+        dtype=dtype,
+        autocast_dtype=autocast_dtype,
+        shift=shift,
+        x0_weight=x0_weight,
+        grad_weight=grad_weight,
+        trunk_lr=trunk_lr,
+        mask_experts=mask_experts,
+    )
 
 
 def single_concept_preset(concept_dir: str, *, output_dir: str,
@@ -615,6 +785,7 @@ def validate(cfg: TrainConfig, *, strict: bool = True) -> TrainConfig:
     errs: list[str] = []
     warns: list[str] = []
     sana = cfg.model.type == "sana"
+    ufd = cfg.model.type == "unified_flow_dit"
 
     # -- model type -------------------------------------------------------------
     if cfg.model.type not in MODEL_TYPES:
@@ -624,15 +795,24 @@ def validate(cfg: TrainConfig, *, strict: bool = True) -> TrainConfig:
     if cfg.dataset.shuffle_caption and cfg.dataset.keep_tokens is None:
         errs.append("shuffle_caption=true requires keep_tokens: " + (
             "Sana's captions are natural language and shuffling would scramble the sentences."
-            if sana else
-            "it protects the ordered quality->subject->character->series->@artist block "
-            "(Anima is tag-order sensitive)."))
+            if sana else (
+                "UnifiedFlowDiT captions are natural-language / Lucia scene documents."
+                if ufd else
+                "it protects the ordered quality->subject->character->series->@artist block "
+                "(Anima is tag-order sensitive).")))
 
-    # -- frozen-adapter invariant (Anima) / no adapter at all (Sana) ----------
+    # -- scene bucketing mode -------------------------------------------------
+    if cfg.dataset.scene_batch_mode is not None and cfg.dataset.scene_batch_mode not in SCENE_BATCH_MODES:
+        errs.append(
+            f"dataset.scene_batch_mode={cfg.dataset.scene_batch_mode!r}: "
+            f"supported modes are {list(SCENE_BATCH_MODES)}."
+        )
+
+    # -- frozen-adapter invariant (Anima) / no adapter at all (Sana & UFD) ----
     lr = cfg.model.llm_adapter_lr
-    if sana:
+    if sana or ufd:
         if lr != 0:
-            errs.append(f"llm_adapter_lr={lr}: Sana has no LLM adapter (an Anima-only knob).")
+            errs.append(f"llm_adapter_lr={lr}: {cfg.model.type} has no LLM adapter (an Anima-only knob).")
     elif lr < 0:
         errs.append("llm_adapter_lr must be >= 0.")
     elif lr > 5e-6:
@@ -652,6 +832,8 @@ def validate(cfg: TrainConfig, *, strict: bool = True) -> TrainConfig:
     # -- optimizer lr ---------------------------------------------------------
     if cfg.optimizer.lr <= 0:
         errs.append("optimizer.lr must be > 0.")
+    if cfg.optimizer.muon_lr is not None and cfg.optimizer.muon_lr <= 0:
+        errs.append("optimizer.muon_lr must be > 0.")
 
     # -- rank sanity ----------------------------------------------------------
     if cfg.adapter is not None:
@@ -675,7 +857,7 @@ def validate(cfg: TrainConfig, *, strict: bool = True) -> TrainConfig:
         s = str(val).lower()
         if "fp8" in s or "e4m3" in s:
             warns.append(f"{label}={val}: fp8/e4m3 degrades this lineage; bf16 only on 96GB.")
-    if cfg.model.dtype != "bfloat16":
+    if cfg.model.dtype != "bfloat16" and not (ufd and cfg.model.dtype == "float32"):
         warns.append(f"model.dtype={cfg.model.dtype}: the brief mandates bf16 throughout.")
     if cfg.run.bf16_master_weights:
         if cfg.optimizer.type.lower() != "adam":
@@ -684,6 +866,8 @@ def validate(cfg: TrainConfig, *, strict: bool = True) -> TrainConfig:
             errs.append(f"bf16_master_weights needs model.dtype 'bfloat16' (got {cfg.model.dtype!r}).")
     if cfg.run.blocks_to_swap or cfg.run.activation_checkpointing:
         warns.append("block_swap/activation_checkpointing enabled: unnecessary on 96GB, slower.")
+    if cfg.run.max_steps is not None and cfg.run.max_steps <= 0:
+        errs.append("run.max_steps must be > 0.")
 
     # -- topology -------------------------------------------------------------
     if cfg.run.pipeline_stages < 1:
@@ -696,7 +880,7 @@ def validate(cfg: TrainConfig, *, strict: bool = True) -> TrainConfig:
             return isinstance(v, int) and not isinstance(v, bool)
         if not all(isinstance(p, str) and p.strip() for p in s.prompts):
             errs.append("samples.prompts must be non-empty strings.")
-        mult = 32 if sana else 16          # Sana's autoencoder compresses 32x per side
+        mult = 32 if sana else 16          # Sana's autoencoder compresses 32x per side; Anima/UFD 16x
         for label, v in (("width", s.width), ("height", s.height)):
             if not _int(v) or v <= 0 or v % mult:
                 errs.append(f"samples.{label}={v!r} must be a positive multiple of {mult}.")

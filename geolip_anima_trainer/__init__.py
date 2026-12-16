@@ -17,15 +17,18 @@ See PRELIM_PLAN.md / CLAUDE.md for the domain brief. Public API:
 from __future__ import annotations
 
 from .api import (  # noqa: F401
-    MODEL_TYPES, AdapterConfig, CaptionMode, ConfigError, DatasetConfig, DatasetTomlConfig,
-    DirectoryConfig, DiffusionPipeNotFound, DoctorReport, ExportConfig, ModelConfig,
-    ModelPaths, OptimizerConfig, RunConfig, SamplesConfig, SubjectBucketConfig, TrainConfig,
-    WindowsTrainingRefused, apply_overrides, build_dataset_toml, build_mode_tomls,
-    cache, cache_pull, cache_push, doctor, download_models, download_sana, export_dataset,
-    export_subject_buckets, reconstruct_dataset, prune_source_cache, keepalive, gpu_keepalive,
-    inspect_source, load_dataset_config, load_train_config, multi_concept_preset,
-    preset_optimizer, rebalance, render_dataset_toml, render_lora_toml, render_train_toml,
-    sana_model, single_concept_preset, sweep, train, train_before_after, validate, validate_bridge,
+    DEFAULT_FOUR_CARD_ARMS, MODEL_TYPES, SCENE_BATCH_MODES, AdapterConfig, CaptionMode,
+    ConfigError, DatasetConfig, DatasetTomlConfig, DirectoryConfig, DiffusionPipeNotFound,
+    DoctorReport, ExportConfig, FourCardParitySuite, ModelConfig, ModelPaths, OptimizerConfig,
+    ParityArmSpec, PlannedArm, RunConfig, SamplesConfig, SceneBucketConfig, SubjectBucketConfig,
+    TrainConfig, WindowsTrainingRefused, apply_overrides, build_dataset_toml,
+    build_four_card_parity_suite, build_mode_tomls, build_scene_manifest, cache, cache_pull,
+    cache_push, compare_parity_ledgers, doctor, download_models, download_sana, export_dataset,
+    export_subject_buckets, gpu_keepalive, inspect_source, keepalive, load_dataset_config,
+    load_train_config, multi_concept_preset, preset_optimizer, prune_source_cache, rebalance,
+    reconstruct_dataset, render_dataset_toml, render_lora_toml, render_train_toml, sana_model,
+    single_concept_preset, summarize_scene_manifest, sweep, train, train_before_after,
+    unified_flow_dit_model, validate, validate_bridge, write_parity_report,
 )
 from .cache_factory import (  # noqa: F401 — the Colab cache-factory runner (light import)
     CacheFactory, FactoryConfig, find_scratch, get_hf_token,
@@ -41,16 +44,20 @@ except Exception:  # noqa: BLE001 — not installed (e.g. running from source)
 __all__ = [
     "__version__",
     # config engine
-    "MODEL_TYPES", "ModelConfig", "AdapterConfig", "OptimizerConfig", "RunConfig", "SamplesConfig",
-    "DatasetConfig", "DirectoryConfig", "TrainConfig", "ConfigError", "ModelPaths",
-    "ExportConfig", "DatasetTomlConfig", "SubjectBucketConfig", "CaptionMode",
+    "MODEL_TYPES", "SCENE_BATCH_MODES", "ModelConfig", "AdapterConfig", "OptimizerConfig",
+    "RunConfig", "SamplesConfig", "DatasetConfig", "DirectoryConfig", "TrainConfig", "ConfigError",
+    "ModelPaths", "ExportConfig", "DatasetTomlConfig", "SubjectBucketConfig", "CaptionMode",
+    "SceneBucketConfig", "ParityArmSpec", "PlannedArm", "FourCardParitySuite",
+    "DEFAULT_FOUR_CARD_ARMS",
     "load_train_config", "load_dataset_config", "render_train_toml",
     "render_lora_toml", "render_dataset_toml", "apply_overrides", "rebalance",
     "single_concept_preset", "multi_concept_preset", "preset_optimizer", "sweep",
-    "validate", "validate_bridge",
+    "unified_flow_dit_model", "validate", "validate_bridge",
     # operations
     "download_models", "download_sana", "sana_model",
     "inspect_source", "export_dataset", "export_subject_buckets",
+    "build_scene_manifest", "summarize_scene_manifest",
+    "build_four_card_parity_suite", "compare_parity_ledgers", "write_parity_report",
     "build_dataset_toml", "build_mode_tomls",
     "cache", "cache_push", "cache_pull", "reconstruct_dataset", "prune_source_cache",
     "keepalive", "gpu_keepalive", "train", "train_before_after",

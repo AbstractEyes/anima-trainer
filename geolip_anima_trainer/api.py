@@ -26,15 +26,17 @@ from . import download_anima as _dl
 from . import download_sana as _dl_sana
 from . import hf_to_diffusion_pipe as _bridge
 from . import launch as _launch
+from . import parity_runner as _parity
+from . import scene_buckets as _scenes
 from . import subject_buckets as _subjects
 
 log = logging.getLogger("anima.api")
 from .config import (  # re-exported "elemental construction" surface
-    MODEL_TYPES, AdapterConfig, ConfigError, DatasetConfig, DirectoryConfig, ModelConfig,
-    OptimizerConfig, RunConfig, SamplesConfig, TrainConfig,
+    MODEL_TYPES, SCENE_BATCH_MODES, AdapterConfig, ConfigError, DatasetConfig, DirectoryConfig,
+    ModelConfig, OptimizerConfig, RunConfig, SamplesConfig, TrainConfig,
     apply_overrides, load_dataset_config, load_train_config,
     multi_concept_preset, preset_optimizer, rebalance, render_dataset_toml, render_lora_toml,
-    render_train_toml, single_concept_preset, sweep, validate, validate_bridge,
+    render_train_toml, single_concept_preset, sweep, unified_flow_dit_model, validate, validate_bridge,
 )
 from .doctor import DoctorReport, doctor
 
@@ -43,17 +45,30 @@ ExportConfig = _bridge.BridgeConfig
 DatasetTomlConfig = _build.BaseConfig
 SubjectBucketConfig = _subjects.SubjectBucketConfig
 CaptionMode = _subjects.CaptionMode
+SceneBucketConfig = _scenes.SceneBucketConfig
+build_scene_manifest = _scenes.build_scene_manifest
+summarize_scene_manifest = _scenes.summarize_scene_manifest
+ParityArmSpec = _parity.ParityArmSpec
+PlannedArm = _parity.PlannedArm
+FourCardParitySuite = _parity.FourCardParitySuite
+DEFAULT_FOUR_CARD_ARMS = _parity.DEFAULT_FOUR_CARD_ARMS
+build_four_card_parity_suite = _parity.build_four_card_parity_suite
+compare_parity_ledgers = _parity.compare_parity_ledgers
+write_parity_report = _parity.write_parity_report
 
 __all__ = [
     # config engine
-    "MODEL_TYPES", "ModelConfig", "AdapterConfig", "OptimizerConfig", "RunConfig", "SamplesConfig",
-    "DatasetConfig", "DirectoryConfig", "TrainConfig", "ConfigError",
+    "MODEL_TYPES", "SCENE_BATCH_MODES", "ModelConfig", "AdapterConfig", "OptimizerConfig",
+    "RunConfig", "SamplesConfig", "DatasetConfig", "DirectoryConfig", "TrainConfig", "ConfigError",
     "load_train_config", "load_dataset_config", "render_train_toml",
     "render_lora_toml", "render_dataset_toml", "apply_overrides", "rebalance",
     "single_concept_preset", "multi_concept_preset", "preset_optimizer", "sweep",
-    "validate", "validate_bridge",
-    # bridge configs
+    "unified_flow_dit_model", "validate", "validate_bridge",
+    # bridge configs & scene/parity helpers
     "ExportConfig", "DatasetTomlConfig", "SubjectBucketConfig", "CaptionMode", "ModelPaths",
+    "SceneBucketConfig", "build_scene_manifest", "summarize_scene_manifest",
+    "ParityArmSpec", "PlannedArm", "FourCardParitySuite", "DEFAULT_FOUR_CARD_ARMS",
+    "build_four_card_parity_suite", "compare_parity_ledgers", "write_parity_report",
     # operations
     "download_models", "download_sana", "sana_model",
     "inspect_source", "export_dataset", "export_subject_buckets",
