@@ -123,19 +123,20 @@ def build_scene_manifest(
 
     out_path = Path(cfg.out_manifest).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    summary = sb.build_scene_bucket_manifest(
-        records=records,
-        out_path=str(out_path),
+    sb_cfg = sb.SceneBucketConfig(
         min_bucket_size=cfg.min_bucket_size,
         max_bucket_size=cfg.max_bucket_size,
         sim_threshold=cfg.sim_threshold,
         balance_alpha=cfg.balance_alpha,
         max_repeats=cfg.max_repeats,
     )
+    manifest = sb.build_scene_manifest(records, sb_cfg)
+    sb.write_scene_manifest(manifest, out_path)
     return {
         "manifest_path": str(out_path),
         "total_items": len(records),
-        **(summary if isinstance(summary, dict) else {}),
+        "num_buckets": manifest.get("num_buckets", 0),
+        "bucket_summary": manifest.get("bucket_summary", {}),
     }
 
 
@@ -144,13 +145,14 @@ def summarize_scene_manifest(manifest_path: str | Path) -> dict[str, Any]:
     p = Path(manifest_path).expanduser().resolve()
     if p.suffix.lower() == ".json":
         raw = json.loads(p.read_text(encoding="utf-8"))
-        rows = raw.get("rows") if isinstance(raw, dict) else raw
+        rows_obj = raw.get("rows") if isinstance(raw, dict) else raw
+        rows = list(rows_obj.values()) if isinstance(rows_obj, dict) else list(rows_obj)
     else:
         import pyarrow.parquet as pq
         rows = pq.read_table(str(p)).to_pylist()
 
     buckets = Counter(r.get("bucket", "unknown") for r in rows)
-    tiers = Counter(r.get("complexity_tier", "unknown") for r in rows)
+    tiers = Counter(r.get("complexity") or r.get("complexity_tier") or "unknown" for r in rows)
     layouts = Counter(r.get("depth_layout", "unknown") for r in rows)
     repeats = [int(r.get("num_repeats", 1)) for r in rows]
     return {
