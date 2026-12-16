@@ -689,9 +689,9 @@ def preset_optimizer(model: ModelConfig) -> OptimizerConfig:
 def unified_flow_dit_model(
     pretrained_path: str,
     *,
-    vae_path: str = "black-forest-labs/FLUX.2-dev",
+    vae_path: str = "black-forest-labs/FLUX.2-klein-4B",
     text_encoder_path: str = "Qwen/Qwen3.5-2B",
-    text_encoder_lora: str | None = None,
+    text_encoder_lora: str | None = "AbstractPhil/qwen3.5-2b-think-symbolic-image",
     dtype: str = "float32",
     autocast_dtype: str = "bfloat16",
     shift: float = 2.5,
