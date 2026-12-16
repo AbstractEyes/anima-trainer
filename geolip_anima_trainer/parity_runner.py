@@ -113,7 +113,11 @@ def build_four_card_parity_suite(
     cache_cfg = deepcopy(base_cfg)
     cache_cfg.run = replace(cache_cfg.run, output_dir=str(runs_dir / "phase0_cache"), seed=seed)
     if m_str:
-        cache_cfg.dataset = replace(cache_cfg.dataset, bucket_manifest=m_str)
+        cache_cfg.dataset = replace(
+            cache_cfg.dataset,
+            bucket_manifest=m_str,
+            directories=[replace(d, bucket_manifest=m_str) for d in cache_cfg.dataset.directories],
+        )
     cache_lora, cache_ds = C.render_train_toml(cache_cfg, cfg_dir / "phase0_cache")
     cache_plan = PlannedArm(
         name="phase0_cache",
@@ -141,11 +145,13 @@ def build_four_card_parity_suite(
             output_dir=str(runs_dir / spec.name),
             seed=spec.seed if spec.seed is not None else seed,
         )
+        eff_manifest = m_str if spec.use_manifest else None
         ac.dataset = replace(
             ac.dataset,
             scene_batch_mode=spec.scene_batch_mode,
             reshuffle_each_epoch=spec.reshuffle_each_epoch,
-            bucket_manifest=(m_str if spec.use_manifest else None),
+            bucket_manifest=eff_manifest,
+            directories=[replace(d, bucket_manifest=eff_manifest) for d in ac.dataset.directories],
         )
         if spec.extra_overrides:
             ac = C.apply_overrides(ac, **spec.extra_overrides)
