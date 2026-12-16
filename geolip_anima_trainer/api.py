@@ -21,6 +21,7 @@ from pathlib import Path
 
 import logging
 
+from . import balancing as _balancing
 from . import build_multiconcept_dataset as _build
 from . import download_anima as _dl
 from . import download_sana as _dl_sana
@@ -32,8 +33,8 @@ from . import subject_buckets as _subjects
 
 log = logging.getLogger("anima.api")
 from .config import (  # re-exported "elemental construction" surface
-    MODEL_TYPES, SCENE_BATCH_MODES, AdapterConfig, ConfigError, DatasetConfig, DirectoryConfig,
-    ModelConfig, OptimizerConfig, RunConfig, SamplesConfig, TrainConfig,
+    ABSTENTION_MODES, MODEL_TYPES, SCENE_BATCH_MODES, AdapterConfig, ConfigError, DatasetConfig,
+    DirectoryConfig, ModelConfig, OptimizerConfig, RunConfig, SamplesConfig, TrainConfig,
     apply_overrides, load_dataset_config, load_train_config,
     multi_concept_preset, preset_optimizer, rebalance, render_dataset_toml, render_lora_toml,
     render_train_toml, single_concept_preset, sweep, unified_flow_dit_model, validate, validate_bridge,
@@ -48,6 +49,14 @@ CaptionMode = _subjects.CaptionMode
 SceneBucketConfig = _scenes.SceneBucketConfig
 build_scene_manifest = _scenes.build_scene_manifest
 summarize_scene_manifest = _scenes.summarize_scene_manifest
+IDFBalancerConfig = _balancing.IDFBalancerConfig
+AblationSuite = _balancing.AblationSuite
+build_idf_manifest = _balancing.build_idf_manifest
+build_abstention_ablation_suite = _balancing.build_abstention_ablation_suite
+build_idf_ablation_suite = _balancing.build_idf_ablation_suite
+build_2x2_balancing_suite = _balancing.build_2x2_balancing_suite
+evaluate_abstention_gate = _balancing.evaluate_abstention_gate
+evaluate_idf_balancer_gate = _balancing.evaluate_idf_balancer_gate
 ParityArmSpec = _parity.ParityArmSpec
 PlannedArm = _parity.PlannedArm
 FourCardParitySuite = _parity.FourCardParitySuite
@@ -58,15 +67,19 @@ write_parity_report = _parity.write_parity_report
 
 __all__ = [
     # config engine
-    "MODEL_TYPES", "SCENE_BATCH_MODES", "ModelConfig", "AdapterConfig", "OptimizerConfig",
-    "RunConfig", "SamplesConfig", "DatasetConfig", "DirectoryConfig", "TrainConfig", "ConfigError",
+    "ABSTENTION_MODES", "MODEL_TYPES", "SCENE_BATCH_MODES", "ModelConfig", "AdapterConfig",
+    "OptimizerConfig", "RunConfig", "SamplesConfig", "DatasetConfig", "DirectoryConfig",
+    "TrainConfig", "ConfigError",
     "load_train_config", "load_dataset_config", "render_train_toml",
     "render_lora_toml", "render_dataset_toml", "apply_overrides", "rebalance",
     "single_concept_preset", "multi_concept_preset", "preset_optimizer", "sweep",
     "unified_flow_dit_model", "validate", "validate_bridge",
-    # bridge configs & scene/parity helpers
+    # bridge configs & scene/balancing/parity helpers
     "ExportConfig", "DatasetTomlConfig", "SubjectBucketConfig", "CaptionMode", "ModelPaths",
     "SceneBucketConfig", "build_scene_manifest", "summarize_scene_manifest",
+    "IDFBalancerConfig", "AblationSuite", "build_idf_manifest",
+    "build_abstention_ablation_suite", "build_idf_ablation_suite", "build_2x2_balancing_suite",
+    "evaluate_abstention_gate", "evaluate_idf_balancer_gate",
     "ParityArmSpec", "PlannedArm", "FourCardParitySuite", "DEFAULT_FOUR_CARD_ARMS",
     "build_four_card_parity_suite", "compare_parity_ledgers", "write_parity_report",
     # operations

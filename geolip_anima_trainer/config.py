@@ -48,6 +48,7 @@ class ConfigError(ValueError):
 # =============================================================================
 MODEL_TYPES = ("anima", "sana", "unified_flow_dit")
 SCENE_BATCH_MODES = ("legacy", "mixed", "homogeneous", "stratified")
+ABSTENTION_MODES = ("union", "per_member")
 
 
 @dataclass
@@ -85,6 +86,11 @@ class ModelConfig:
     mask_loss_domain_weights: dict[str, float] | None = None
     mask_loss_min_domain_tokens: float | None = None
     save_mask_experts_only: bool | None = None
+    # Lever 3 (IDF sample-weighted gradient balancer) & Lever 4 (flow-form masked abstention)
+    use_sample_weights: bool | None = None
+    abstention_weight: float | None = None
+    abstention_mode: str | None = None     # 'union' (v_bare ref) or 'per_member' (nested v_without_k ref)
+    abstention_min_outside_tokens: float | None = None
 
 
 @dataclass
@@ -538,6 +544,14 @@ def render_lora_toml(cfg: TrainConfig) -> str:
             lines.append(f"mask_loss_min_domain_tokens = {_toml_scalar(float(m.mask_loss_min_domain_tokens))}")
         if m.save_mask_experts_only is not None:
             lines.append(f"save_mask_experts_only = {_toml_scalar(bool(m.save_mask_experts_only))}")
+        if m.use_sample_weights is not None:
+            lines.append(f"use_sample_weights = {_toml_scalar(bool(m.use_sample_weights))}")
+        if m.abstention_weight is not None:
+            lines.append(f"abstention_weight = {_toml_scalar(float(m.abstention_weight))}")
+        if m.abstention_mode is not None:
+            lines.append(f"abstention_mode = {_toml_scalar(m.abstention_mode)}")
+        if m.abstention_min_outside_tokens is not None:
+            lines.append(f"abstention_min_outside_tokens = {_toml_scalar(float(m.abstention_min_outside_tokens))}")
     else:
         lines += ["", "[model]",
                   f"type = {_toml_scalar(m.type)}",
@@ -660,6 +674,7 @@ _OVERRIDE_AXES = {
     "rank", "lr", "llm_adapter_lr", "resolutions", "target_effective",
     "balance_alpha", "cap_mult",
     "output_dir", "micro_batch_size_per_gpu", "gradient_accumulation_steps",
+    "abstention_weight", "abstention_mode", "use_sample_weights",
 }
 
 
@@ -678,6 +693,12 @@ def apply_overrides(base: TrainConfig, /, **ov: Any) -> TrainConfig:
         cfg.optimizer = replace(cfg.optimizer, lr=ov["lr"])
     if "llm_adapter_lr" in ov:
         cfg.model = replace(cfg.model, llm_adapter_lr=ov["llm_adapter_lr"])
+    if "abstention_weight" in ov:
+        cfg.model = replace(cfg.model, abstention_weight=ov["abstention_weight"])
+    if "abstention_mode" in ov:
+        cfg.model = replace(cfg.model, abstention_mode=ov["abstention_mode"])
+    if "use_sample_weights" in ov:
+        cfg.model = replace(cfg.model, use_sample_weights=ov["use_sample_weights"])
     if "resolutions" in ov:
         cfg.dataset = replace(cfg.dataset, resolutions=list(ov["resolutions"]))
     if "target_effective" in ov:
@@ -723,6 +744,14 @@ def unified_flow_dit_model(
     grad_weight: float = 0.15,
     trunk_lr: float | None = None,
     mask_experts: list[dict[str, Any]] | None = None,
+    use_mask_governed_loss: bool | None = None,
+    mask_loss_domain_weights: dict[str, float] | None = None,
+    mask_loss_min_domain_tokens: float | None = None,
+    save_mask_experts_only: bool | None = None,
+    use_sample_weights: bool | None = None,
+    abstention_weight: float | None = None,
+    abstention_mode: str | None = None,
+    abstention_min_outside_tokens: float | None = None,
 ) -> ModelConfig:
     """Construct the [model] block for UnifiedFlowDiT (codename: lucia-diffusion).
 
@@ -742,6 +771,14 @@ def unified_flow_dit_model(
         grad_weight=grad_weight,
         trunk_lr=trunk_lr,
         mask_experts=mask_experts,
+        use_mask_governed_loss=use_mask_governed_loss,
+        mask_loss_domain_weights=mask_loss_domain_weights,
+        mask_loss_min_domain_tokens=mask_loss_min_domain_tokens,
+        save_mask_experts_only=save_mask_experts_only,
+        use_sample_weights=use_sample_weights,
+        abstention_weight=abstention_weight,
+        abstention_mode=abstention_mode,
+        abstention_min_outside_tokens=abstention_min_outside_tokens,
     )
 
 
@@ -896,6 +933,21 @@ def validate(cfg: TrainConfig, *, strict: bool = True) -> TrainConfig:
     # -- topology -------------------------------------------------------------
     if cfg.run.pipeline_stages < 1:
         errs.append("pipeline_stages must be >= 1.")
+
+    # -- masked abstention (Lever 4) ------------------------------------------
+    if cfg.model.abstention_weight is not None:
+        aw = float(cfg.model.abstention_weight)
+        if aw < 0.0:
+            errs.append(f"model.abstention_weight={aw} must be >= 0.")
+        if aw > 0.0 and cfg.run.pipeline_stages != 1:
+            errs.append("model.abstention_weight > 0 requires pipeline_stages == 1 (DDP mode).")
+    if cfg.model.abstention_mode is not None and cfg.model.abstention_mode not in ABSTENTION_MODES:
+        errs.append(
+            f"model.abstention_mode={cfg.model.abstention_mode!r}: "
+            f"supported modes are {list(ABSTENTION_MODES)}."
+        )
+    if cfg.model.abstention_min_outside_tokens is not None and float(cfg.model.abstention_min_outside_tokens) <= 0.0:
+        errs.append("model.abstention_min_outside_tokens must be > 0.")
 
     # -- training previews ----------------------------------------------------
     s = cfg.samples
