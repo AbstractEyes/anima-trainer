@@ -80,6 +80,11 @@ class ModelConfig:
     grad_weight: float | None = None       # 2D spatial-gradient sharpness loss weight (e.g. 0.15)
     trunk_lr: float | None = None          # 0.0 freezes trunk for mask-expert / bridge-only training
     mask_experts: list[dict[str, Any]] | None = None  # [[model.mask_experts]] specs
+    mask_expert_dtype: str | None = None   # defaults to 'float32' in diffusion-pipe
+    use_mask_governed_loss: bool | None = None
+    mask_loss_domain_weights: dict[str, float] | None = None
+    mask_loss_min_domain_tokens: float | None = None
+    save_mask_experts_only: bool | None = None
 
 
 @dataclass
@@ -171,11 +176,13 @@ class RunConfig:
     # bf16 ULP at the weight's magnitude rounds to nothing (a LoRA's A matrix at Anima's 2e-5 learning rate).
     # Emitted only when True, so existing configs are unchanged.
     bf16_master_weights: bool = False
-    # Optional scheduler/parity/EMA knobs (omitted when None so existing TOML files stay identical).
+    # Optional scheduler/parity/EMA knobs (omitted when None/False so existing TOML files stay identical).
     max_steps: int | None = None
     seed: int | None = None
     lr_scheduler: str | None = None
     phema_gammas: list[float] | None = None
+    deterministic_parity_rng: bool = False
+    communication_data_type: str | None = None
 
 
 # =============================================================================
@@ -490,6 +497,10 @@ def render_lora_toml(cfg: TrainConfig) -> str:
         lines.append(f"seed = {r.seed}")
     if r.lr_scheduler is not None:
         lines.append(f"lr_scheduler = {_toml_scalar(r.lr_scheduler)}")
+    if r.deterministic_parity_rng:
+        lines.append("deterministic_parity_rng = true")
+    if r.communication_data_type is not None:
+        lines.append(f"communication_data_type = {_toml_scalar(r.communication_data_type)}")
 
     m = cfg.model
     if m.type == "sana":
@@ -519,6 +530,14 @@ def render_lora_toml(cfg: TrainConfig) -> str:
             lines.append(f"grad_weight = {_toml_scalar(float(m.grad_weight))}")
         if m.trunk_lr is not None:
             lines.append(f"trunk_lr = {_toml_scalar(float(m.trunk_lr))}")
+        if m.mask_expert_dtype is not None:
+            lines.append(f"mask_expert_dtype = {_toml_scalar(m.mask_expert_dtype)}")
+        if m.use_mask_governed_loss is not None:
+            lines.append(f"use_mask_governed_loss = {_toml_scalar(bool(m.use_mask_governed_loss))}")
+        if m.mask_loss_min_domain_tokens is not None:
+            lines.append(f"mask_loss_min_domain_tokens = {_toml_scalar(float(m.mask_loss_min_domain_tokens))}")
+        if m.save_mask_experts_only is not None:
+            lines.append(f"save_mask_experts_only = {_toml_scalar(bool(m.save_mask_experts_only))}")
     else:
         lines += ["", "[model]",
                   f"type = {_toml_scalar(m.type)}",
@@ -530,6 +549,11 @@ def render_lora_toml(cfg: TrainConfig) -> str:
                   f"llm_adapter_lr = {_toml_scalar(m.llm_adapter_lr)}"]
     if m.shift is not None:
         lines.append(f"shift = {_toml_scalar(float(m.shift))}")
+    if m.type == "unified_flow_dit" and m.mask_loss_domain_weights:
+        lines.append("")
+        lines.append("[model.mask_loss_domain_weights]")
+        for dk, dv in m.mask_loss_domain_weights.items():
+            lines.append(f"{dk} = {_toml_scalar(float(dv))}")
     if m.type == "unified_flow_dit" and m.mask_experts:
         for spec in m.mask_experts:
             lines.append("")

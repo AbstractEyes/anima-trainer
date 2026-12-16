@@ -84,6 +84,7 @@ def build_four_card_parity_suite(
     base_port: int = 29510,
     seed: int = 42,
     safe_multigpu_env: bool = True,
+    deterministic_parity_rng: bool = True,
 ) -> FourCardParitySuite:
     """Materialize TOMLs and LaunchPlans for Phase 0 cache, Phase A 4×1-GPU, and Phase B 4-GPU DDP.
 
@@ -144,6 +145,7 @@ def build_four_card_parity_suite(
             ac.run,
             output_dir=str(runs_dir / spec.name),
             seed=spec.seed if spec.seed is not None else seed,
+            deterministic_parity_rng=bool(deterministic_parity_rng),
         )
         eff_manifest = m_str if spec.use_manifest else None
         ac.dataset = replace(

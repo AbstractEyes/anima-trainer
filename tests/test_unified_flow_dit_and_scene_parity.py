@@ -32,6 +32,11 @@ def test_unified_flow_dit_config_round_trip_and_validation(tmp_path: Path):
             {"name": "face", "mask_domain": "face", "layer_indices": [8, 9, 10, 11], "member_dropout": 0.25},
         ],
     )
+    model.mask_expert_dtype = "float32"
+    model.use_mask_governed_loss = True
+    model.mask_loss_domain_weights = {"face": 2.0}
+    model.mask_loss_min_domain_tokens = 4.0
+    model.save_mask_experts_only = True
     cfg = C.TrainConfig(
         run=C.RunConfig(
             output_dir=str(tmp_path / "runs" / "ufd"),
@@ -40,6 +45,8 @@ def test_unified_flow_dit_config_round_trip_and_validation(tmp_path: Path):
             seed=42,
             lr_scheduler="cosine",
             phema_gammas=[4.0, 8.0, 16.0],
+            deterministic_parity_rng=True,
+            communication_data_type="float32",
             micro_batch_size_per_gpu=4,
             gradient_accumulation_steps=4,
             pipeline_stages=1,
@@ -79,6 +86,12 @@ def test_unified_flow_dit_config_round_trip_and_validation(tmp_path: Path):
     assert parsed_lora["model"]["autocast_dtype"] == "bfloat16"
     assert parsed_lora["model"]["x0_weight"] == 0.25
     assert parsed_lora["model"]["mask_experts"][0]["name"] == "face"
+    assert parsed_lora["model"]["mask_expert_dtype"] == "float32"
+    assert parsed_lora["model"]["use_mask_governed_loss"] is True
+    assert parsed_lora["model"]["mask_loss_domain_weights"] == {"face": 2.0}
+    assert parsed_lora["model"]["save_mask_experts_only"] is True
+    assert parsed_lora["deterministic_parity_rng"] is True
+    assert parsed_lora["communication_data_type"] == "float32"
     assert parsed_lora["optimizer"]["type"] == "muon_adam_readout"
     assert parsed_lora["optimizer"]["muon_lr"] == 6e-4
     assert parsed_lora["phema"]["gammas"] == [4.0, 8.0, 16.0]
@@ -90,6 +103,12 @@ def test_unified_flow_dit_config_round_trip_and_validation(tmp_path: Path):
     loaded = C.load_train_config(lora_path, ds_path)
     assert loaded.model.type == "unified_flow_dit"
     assert loaded.model.autocast_dtype == "bfloat16"
+    assert loaded.model.mask_expert_dtype == "float32"
+    assert loaded.model.use_mask_governed_loss is True
+    assert loaded.model.mask_loss_domain_weights == {"face": 2.0}
+    assert loaded.model.save_mask_experts_only is True
+    assert loaded.run.deterministic_parity_rng is True
+    assert loaded.run.communication_data_type == "float32"
     assert loaded.run.phema_gammas == [4.0, 8.0, 16.0]
     assert loaded.run.max_steps == 400 and loaded.run.seed == 42
     assert loaded.optimizer.muon_lr == 6e-4
